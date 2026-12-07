@@ -409,7 +409,7 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
 <script>
 (() => {
   const STORE_KEY = "mis-finanzas-v1";
-  const APP_VERSION = "v31"; // igual que VERSION en sw.js: se muestra en "Datos y copias"
+  const APP_VERSION = "v32"; // igual que VERSION en sw.js: se muestra en "Datos y copias"
   const BACKUP_KEY = "mis-finanzas-ultima-copia";
   const BACKUP_DIAS = 30;
   // Copia automática en Google Drive (v30): el link del Apps Script de Agus vive solo en este celu, nunca en el repo ni en las copias
@@ -420,7 +420,7 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
   let nubeTimer = null, nubeEnviando = false, nubeCambios = 0, nubeError = "";
   const SEMANAS_POR_MES = 4.33;
 
-  const MEDIOS = { efectivo: "Efectivo / débito", visa: "Visa Macro", mp: "Mercado Pago" };
+  const MEDIOS = { efectivo: "Efectivo / débito", visa: "Visa Macro", mp: "Mercado Pago", brubank: "Brubank Open" };
   const MEDIO_OPTS = Object.entries(MEDIOS);
   const AUTO_CATS = ["GNC", "Peajes", "Mantenimiento del auto", "Seguro del auto", "Otros del auto"];
   const CATS = ["Comida y súper", "Salidas", ...AUTO_CATS, "Transporte", "Casa", "Salud", "Deporte", "Personal", "Suscripciones", "Impuestos", "Otros"];
@@ -459,6 +459,7 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
   const TARJETAS_INICIALES = [
     { id: "visa", nombre: "Visa Macro", tipo: "variable", cierres: [] },
     { id: "mp", nombre: "Mercado Pago", tipo: "fija", diaCierre: 5, diaVence: 10 },
+    { id: "brubank", nombre: "Brubank Open", tipo: "variable", cierres: [] }, // v32: Visa con garantía en dólares; fechas a cargar del resumen
   ];
 
   const $ = (s) => document.querySelector(s);
@@ -514,6 +515,8 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
     out.ahorros.forEach((x) => { x.movs = Array.isArray(x.movs) ? x.movs : []; });
     if (d.ahorroConf && typeof d.ahorroConf === "object") out.ahorroConf = { porSemana: Number(d.ahorroConf.porSemana) || 0 };
     if (Array.isArray(d.tarjetas) && d.tarjetas.length) out.tarjetas = d.tarjetas;
+    // Tarjetas que se agregaron después (los datos viejos no las traen): Brubank Open en v32
+    for (const t of TARJETAS_INICIALES) if (!out.tarjetas.some((x) => x.id === t.id)) out.tarjetas.push(JSON.parse(JSON.stringify(t)));
     out.tarjetas.forEach((t) => { if (t.tipo === "variable" && !Array.isArray(t.cierres)) t.cierres = []; });
     if (d.resumenes && typeof d.resumenes === "object") out.resumenes = d.resumenes;
     if (Array.isArray(d.billeteras) && d.billeteras.length) out.billeteras = d.billeteras.filter((b) => b && typeof b === "object").map((b) => ({ ...b, id: String(b.id || newId()) }));
@@ -1804,7 +1807,8 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
     if (take(/\banteayer\b/)) fecha = addDays(today(), -2);
     else if (take(/\bayer\b/)) fecha = addDays(today(), -1);
     let medio = null;
-    if (take(/\b(?:con\s+(?:la\s+)?)?(?:tarjeta\s+)?(?:visa|macro)(?:\s+macro)?\b/)) medio = "visa";
+    if (take(/\b(?:con\s+(?:la\s+)?)?(?:tarjeta\s+)?(?:de\s+)?bru(?:bank)?(?:\s+open)?\b/)) medio = "brubank";
+    else if (take(/\b(?:con\s+(?:la\s+)?)?(?:tarjeta\s+)?(?:visa|macro)(?:\s+macro)?\b/)) medio = "visa";
     else if (take(/\b(?:con\s+)?(?:(?:la\s+)?tarjeta\s+de\s+)?(?:mercado\s*pago|mp)\b/)) medio = "mp";
     else if (take(/\b(?:en\s+|con\s+|por\s+)?(?:efectivo|debito|transferencia|cash)\b/)) medio = "efectivo";
     let monto = null, best = null;
