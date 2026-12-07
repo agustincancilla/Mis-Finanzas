@@ -409,7 +409,7 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
 <script>
 (() => {
   const STORE_KEY = "mis-finanzas-v1";
-  const APP_VERSION = "v30"; // igual que VERSION en sw.js: se muestra en "Datos y copias"
+  const APP_VERSION = "v31"; // igual que VERSION en sw.js: se muestra en "Datos y copias"
   const BACKUP_KEY = "mis-finanzas-ultima-copia";
   const BACKUP_DIAS = 30;
   // Copia automática en Google Drive (v30): el link del Apps Script de Agus vive solo en este celu, nunca en el repo ni en las copias
@@ -632,7 +632,7 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
   let toastTimer;
   function toast(msg) {
     const t = $("#toast"); t.textContent = msg; t.hidden = false;
-    clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, 2800);
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, Math.max(2800, msg.length * 60));
   }
   function save(mutate, okMsg = "Guardado") {
     const before = JSON.stringify(store);
@@ -2444,19 +2444,42 @@ function responder_(obj) {
   /* Archivo de movimientos (por ejemplo, sacado de las capturas de la tarjeta): se SUMA a lo que hay, sin reemplazar nada.
      { tipo: "movimientos", gastos: [{ ref, fecha, desc, monto, cat, medio, cuotas?, previo?, fijo? }], resumenes?: { clave: { ... } } }
      `ref` evita cargar dos veces el mismo; `enResumen` (fecha de cierre) lo pone en ese resumen aunque la compra sea del día del cierre anterior; `fijo` es una palabra del nombre del gasto fijo que paga (lo marca como pagado ese mes). */
+  /* v31: si el gasto ya estaba anotado a mano (sin `ref`: misma categoría, mismo día o uno de diferencia y monto parecido, ±10%),
+     no se duplica: se corrige con lo del resumen (monto, tarjeta, cuotas). Las cuotas que venían de antes (`previo`) no se
+     vuelven a sumar si ya hay una de la misma tarjeta con la misma cuota. */
   function sumarMovimientos(m) {
     const gastos = Array.isArray(m.gastos) ? m.gastos.filter((g) => g && g.fecha && g.monto > 0) : [];
     const nuevos = gastos.filter((g) => !g.ref || !store.gastos.some((x) => x.ref === g.ref));
     if (!nuevos.length) { toast("Esos movimientos ya estaban cargados."); return false; }
-    return save(() => {
+    let sumados = 0, corregidos = 0, previosYa = 0;
+    const ok = save(() => {
+      const usados = new Set();
+      const parecido = (x, g, dias) => !x.ref && !x.previo && !x.fijoId && !usados.has(x.id) && x.cat === g.cat
+        && Math.abs(daysBetween(x.fecha, g.fecha)) <= dias && Math.abs(x.monto - g.monto) <= Math.max(g.monto * 0.1, 500);
+      const cuota = (x) => x.monto / Math.max(1, Number(x.cuotas) || 1);
+      const fijoDe = (g) => g.fijo ? store.fijos.find((x) => x.tipo === "pago" && new RegExp(g.fijo, "i").test(x.nombre || "")) : null;
+      // Primero los anotados el mismo día; después, con un día de diferencia (así no se cruzan cargas de días seguidos)
+      const iguales = new Map();
+      for (const dias of [0, 1]) for (const g of nuevos) {
+        if (g.previo || iguales.has(g) || fijoDe(g)) continue;
+        const x = store.gastos.find((x) => parecido(x, g, dias));
+        if (x) { usados.add(x.id); iguales.set(g, x); }
+      }
       for (const g of nuevos) {
         const { fijo, ...resto } = g;
-        const f = fijo ? store.fijos.find((x) => x.tipo === "pago" && new RegExp(fijo, "i").test(x.nombre || "")) : null;
+        const f = fijoDe(g);
         if (f) store.gastos = store.gastos.filter((x) => !(x.fijoId === f.id && !x.ref && mk(x.fecha) === mk(g.fecha)));
+        if (g.previo && store.gastos.some((x) => x.previo && !x.ref && x.medio === g.medio && Math.abs(cuota(x) - cuota(g)) <= cuota(g) * 0.01)) { previosYa++; continue; }
+        const ya = iguales.get(g);
+        if (ya) { usados.add(ya.id); Object.assign(ya, { monto: g.monto, medio: g.medio || ya.medio, cuotas: g.cuotas || 1, ref: g.ref, fecha: g.fecha }); if (g.enResumen) ya.enResumen = g.enResumen; corregidos++; continue; }
         store.gastos.push({ id: newId(), cuotas: 1, cat: "Otros", medio: "efectivo", ...resto, ...(f ? { fijoId: f.id } : {}) });
+        sumados++;
       }
       for (const [k, v] of Object.entries(m.resumenes || {})) store.resumenes[k] = { ...(store.resumenes[k] || {}), ...(v || {}) };
-    }, `Se sumaron ${nuevos.length} movimientos${gastos.length > nuevos.length ? ` (${gastos.length - nuevos.length} ya estaban)` : ""}`);
+    }, null);
+    if (ok) toast([`Se sumaron ${sumados} movimientos`, corregidos ? `${corregidos} ya los tenías anotados (se corrigieron con el resumen)` : "",
+      previosYa ? (previosYa === 1 ? "1 cuota vieja ya estaba" : `${previosYa} cuotas viejas ya estaban`) : "", gastos.length > nuevos.length ? `${gastos.length - nuevos.length} ya se habían cargado` : ""].filter(Boolean).join(" · "));
+    return ok;
   }
   $("#open-data").addEventListener("click", openDataSheet);
 
