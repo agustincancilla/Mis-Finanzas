@@ -415,7 +415,7 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
 <script>
 (() => {
   const STORE_KEY = "mis-finanzas-v1";
-  const APP_VERSION = "v33"; // igual que VERSION en sw.js: se muestra en "Datos y copias"
+  const APP_VERSION = "v34"; // igual que VERSION en sw.js: se muestra en "Datos y copias"
   const BACKUP_KEY = "mis-finanzas-ultima-copia";
   const BACKUP_DIAS = 30;
   // Copia automática en Google Drive (v30): el link del Apps Script de Agus vive solo en este celu, nunca en el repo ni en las copias
@@ -505,8 +505,10 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
   // Todas las cuentas en pesos y el efectivo: suman en "Te queda" (v33). Los dólares de garantía de la Brubank Open no van.
   const BILLETERAS_INICIALES = [
     { id: "nx", nombre: "Naranja X" }, { id: "mpw", nombre: "Mercado Pago" }, { id: "bru", nombre: "Brubank" },
-    { id: "gal", nombre: "Galicia" }, { id: "efe", nombre: "Efectivo" },
+    { id: "gal", nombre: "Galicia" }, { id: "efe", nombre: "Efectivo" }, { id: "didi", nombre: "Didi (saldo a favor)" },
   ];
+  // Aclaraciones en "Contar mi plata" (v34): la plata para dar cambio no se cuenta (Agus no la anota nunca)
+  const BILLETERA_AYUDA = { efe: "Sin contar la plata que tenés para dar cambio.", didi: "Lo que te queda a favor en la app de Didi." };
   function emptyStore() {
     return {
       ingreso: { frecuencia: "semanal", monto: 0, dia: 6 }, medioDefault: "efectivo", reglas: REGLAS_INICIALES.map((r) => ({ ...r, id: newId() })),
@@ -825,7 +827,7 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
           <p class="tiny muted">Contaste ${money(store.conteo.total)} el ${fmtDL(store.conteo.fecha)}, después ganaste ${money(pq.entra)} y salieron ${money(pq.sale)} en efectivo, débito y resúmenes pagados.</p>`
           : `<p class="small muted">Poné cuánto tenés hoy en cada lugar. Desde ahí la app lleva la cuenta sola: suma lo que ganás, resta lo que gastás en efectivo o débito y los resúmenes que pagás. Las compras con tarjeta restan recién cuando pagás el resumen.</p>`}
         <p class="tiny muted">Dejá vacío lo que esté en $0.</p>
-        ${bils.map((b) => `<div class="field"><label for="ct-${esc(b.id)}">${esc(b.nombre)}</label>
+        ${bils.map((b) => `<div class="field"><label for="ct-${esc(b.id)}">${esc(b.nombre)}</label>${BILLETERA_AYUDA[b.id] ? `<span class="hint">${esc(BILLETERA_AYUDA[b.id])}</span>` : ""}
           <input id="ct-${esc(b.id)}" data-bil="${esc(b.id)}" type="text" inputmode="numeric" data-num placeholder="${b.saldo != null ? `La última vez: ${fmtN(b.saldo)}` : "$"}"></div>`).join("")}
         <div class="conteo-res" id="ct-res" aria-live="polite">Contaste: $0</div>
         ${hist.length ? `<div class="sheet-section"><h3>Conteos anteriores</h3>
