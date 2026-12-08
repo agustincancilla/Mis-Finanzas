@@ -415,7 +415,7 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
 <script>
 (() => {
   const STORE_KEY = "mis-finanzas-v1";
-  const APP_VERSION = "v34"; // igual que VERSION en sw.js: se muestra en "Datos y copias"
+  const APP_VERSION = "v35"; // igual que VERSION en sw.js: se muestra en "Datos y copias"
   const BACKUP_KEY = "mis-finanzas-ultima-copia";
   const BACKUP_DIAS = 30;
   // Copia automática en Google Drive (v30): el link del Apps Script de Agus vive solo en este celu, nunca en el repo ni en las copias
@@ -2574,6 +2574,11 @@ function responder_(obj) {
         sumados++;
       }
       for (const [k, v] of Object.entries(m.resumenes || {})) store.resumenes[k] = { ...(store.resumenes[k] || {}), ...(v || {}) };
+      // v35: el archivo puede traer las fechas de cierre y vencimiento del resumen ({ cierres: { visa: [{ cierre, vence }] } })
+      for (const [tid, lista] of Object.entries(m.cierres || {})) {
+        const t = store.tarjetas.find((x) => x.id === tid); if (!t || t.tipo !== "variable" || !Array.isArray(lista)) continue;
+        for (const c of lista) if (c && /^\d{4}-\d\d-\d\d$/.test(c.cierre || "") && !t.cierres.some((x) => x.cierre === c.cierre)) t.cierres.push({ cierre: c.cierre, ...(c.vence ? { vence: c.vence } : {}) });
+      }
     }, null);
     if (ok) toast([`Se sumaron ${sumados} movimientos`, corregidos ? `${corregidos} ya los tenías anotados (se corrigieron con el resumen)` : "",
       previosYa ? (previosYa === 1 ? "1 cuota vieja ya estaba" : `${previosYa} cuotas viejas ya estaban`) : "", gastos.length > nuevos.length ? `${gastos.length - nuevos.length} ya se habían cargado` : ""].filter(Boolean).join(" · "));
