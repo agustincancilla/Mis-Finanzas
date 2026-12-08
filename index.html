@@ -144,6 +144,12 @@ main .wrap { padding-block: 18px 64px; }
 .sum.ok { background: var(--ok-bg); border-color: transparent; color: var(--ok); }
 .sum.bad { background: var(--bad-bg); border-color: transparent; color: var(--bad); }
 .sum.ok span, .sum.bad span { color: inherit; }
+button.sum { font: inherit; text-align: left; cursor: pointer; color: inherit; }
+button.sum.ok { color: var(--ok); } button.sum.bad { color: var(--bad); }
+.sum .sum-hint { font-size: 12px; font-weight: 600; text-decoration: underline; }
+.conteo-res { border-radius: 10px; padding: 10px 12px; font-weight: 600; background: var(--sunken); border: 1px solid var(--line); }
+.conteo-res.ok { background: var(--ok-bg); color: var(--ok); border-color: transparent; }
+.conteo-res.bad { background: var(--bad-bg); color: var(--bad); border-color: transparent; }
 .forecast { font-size: 15px; }
 .forecast b { font-variant-numeric: tabular-nums; }
 
@@ -409,7 +415,7 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
 <script>
 (() => {
   const STORE_KEY = "mis-finanzas-v1";
-  const APP_VERSION = "v32"; // igual que VERSION en sw.js: se muestra en "Datos y copias"
+  const APP_VERSION = "v33"; // igual que VERSION en sw.js: se muestra en "Datos y copias"
   const BACKUP_KEY = "mis-finanzas-ultima-copia";
   const BACKUP_DIAS = 30;
   // Copia automática en Google Drive (v30): el link del Apps Script de Agus vive solo en este celu, nunca en el repo ni en las copias
@@ -496,12 +502,18 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
   const cap = (s) => s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
 
   /* ---------- Datos guardados en el celu ---------- */
+  // Todas las cuentas en pesos y el efectivo: suman en "Te queda" (v33). Los dólares de garantía de la Brubank Open no van.
+  const BILLETERAS_INICIALES = [
+    { id: "nx", nombre: "Naranja X" }, { id: "mpw", nombre: "Mercado Pago" }, { id: "bru", nombre: "Brubank" },
+    { id: "gal", nombre: "Galicia" }, { id: "efe", nombre: "Efectivo" },
+  ];
   function emptyStore() {
     return {
       ingreso: { frecuencia: "semanal", monto: 0, dia: 6 }, medioDefault: "efectivo", reglas: REGLAS_INICIALES.map((r) => ({ ...r, id: newId() })),
       mant: MANT_INICIAL.map((r) => ({ ...r, id: newId() })), mantConf: { kmPorMes: 4000, colchon: 10 }, fijos: [], gastos: [], ingresos: [], compras: [], inversiones: [], deudas: [], fotosInv: [], ahorros: [], ahorroConf: { porSemana: 0 },
       tarjetas: JSON.parse(JSON.stringify(TARJETAS_INICIALES)), resumenes: {}, dolar: null,
-      billeteras: [{ id: "nx", nombre: "Naranja X", saldo: null, tna: null, actualizado: null }, { id: "mpw", nombre: "Mercado Pago", saldo: null, tna: null, actualizado: null }],
+      billeteras: BILLETERAS_INICIALES.map((b) => ({ ...b, saldo: null, tna: null, actualizado: null })),
+      conteo: null, conteos: [],
     };
   }
   function normalize(d) {
@@ -520,6 +532,12 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
     out.tarjetas.forEach((t) => { if (t.tipo === "variable" && !Array.isArray(t.cierres)) t.cierres = []; });
     if (d.resumenes && typeof d.resumenes === "object") out.resumenes = d.resumenes;
     if (Array.isArray(d.billeteras) && d.billeteras.length) out.billeteras = d.billeteras.filter((b) => b && typeof b === "object").map((b) => ({ ...b, id: String(b.id || newId()) }));
+    // Cuentas que se agregaron después (v33: Brubank, Galicia y efectivo); las que Agus borró (`borradas`) no vuelven
+    const borradas = Array.isArray(d.billeterasBorradas) ? d.billeterasBorradas.map(String) : [];
+    out.billeterasBorradas = borradas;
+    for (const b of BILLETERAS_INICIALES) if (!borradas.includes(b.id) && !out.billeteras.some((x) => x.id === b.id)) out.billeteras.push({ ...b, saldo: null, tna: null, actualizado: null });
+    if (d.conteo && typeof d.conteo === "object" && /^\d{4}-\d\d-\d\d$/.test(d.conteo.fecha || "")) out.conteo = { fecha: d.conteo.fecha, total: Number(d.conteo.total) || 0, incluidos: Array.isArray(d.conteo.incluidos) ? d.conteo.incluidos.map(String) : [] };
+    if (Array.isArray(d.conteos)) out.conteos = d.conteos.filter((x) => x && typeof x === "object" && x.fecha);
     if (d.ingreso && typeof d.ingreso === "object") {
       const fr = ["diario", "semanal", "mensual"].includes(d.ingreso.frecuencia) ? d.ingreso.frecuencia : "semanal";
       out.ingreso = { frecuencia: fr, monto: Number(d.ingreso.monto) || 0, dia: Number(d.ingreso.dia) || 0 };
@@ -773,6 +791,76 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
     });
   }
 
+  /* ---------- Plata que te queda (v33) ----------
+     "Te queda" (mes actual) = lo que contaste la última vez (`store.conteo`, todas las cuentas en pesos + efectivo)
+     + ganancias anotadas después − gastos en efectivo/débito después − resúmenes pagados después desde una de tus cuentas.
+     Lo del mismo día del conteo que ya estaba anotado al contar (`incluidos`) ya está en lo contado. Las compras con tarjeta
+     no restan hasta que se paga el resumen. Cada conteo guarda la diferencia (`conteos`: esperado, contado, dif). */
+  function plataQueda() {
+    const c = store.conteo; if (!c) return null;
+    const hoy = today(), inc = new Set(c.incluidos || []);
+    const despues = (fecha, id) => fecha <= hoy && (fecha > c.fecha || (fecha === c.fecha && !inc.has(id)));
+    let entra = 0, sale = 0;
+    for (const x of store.ingresos) if (despues(x.fecha, x.id)) entra += x.monto || 0;
+    for (const g of store.gastos) if (!g.previo && (g.medio || "efectivo") === "efectivo" && despues(g.fecha, g.id)) sale += g.monto || 0;
+    const mias = new Set(store.billeteras.map((b) => b.id));
+    for (const [k, r] of Object.entries(store.resumenes)) if (r && r.pagado && mias.has(r.pagadoDe) && despues(r.pagado, "r:" + k)) sale += r.pagadoMonto || 0;
+    return { entra, sale, esperado: Math.round(c.total + entra - sale) };
+  }
+  function quedaHtml(r) {
+    if (curMonth !== mk(today())) return `<div class="sum ${r.queda >= 0 ? "ok" : "bad"}"><span>Cobrás − gastos</span><b>${money(r.queda)}</b></div>`;
+    const pq = plataQueda();
+    if (!pq) return `<button class="sum" type="button" data-contar><span>Te queda</span><b>—</b><span class="sum-hint">Contá tu plata</span></button>`;
+    return `<button class="sum ${pq.esperado >= 0 ? "ok" : "bad"}" type="button" data-contar><span>Te queda</span><b>${money(pq.esperado)}</b><span class="sum-hint">Contar</span></button>`;
+  }
+  const difTxt = (d) => d === 0 ? "coincidía justo" : d < 0 ? `faltaban ${money(-d)} sin anotar` : `sobraban ${money(d)}`;
+  function openConteo() {
+    const pq = plataQueda(); const bils = store.billeteras;
+    const delMes = store.conteos.filter((x) => mk(x.fecha) === mk(today())).reduce((s, x) => s + (x.dif || 0), 0);
+    const hist = store.conteos.slice(-5).reverse();
+    const form = mountSheet(`
+      <form class="sheet" role="dialog" aria-modal="true" aria-labelledby="ct-title">
+        <h2 id="ct-title">Contar mi plata</h2>
+        ${pq ? `<p class="small">Según lo anotado deberías tener <b>${money(pq.esperado)}</b>.</p>
+          <p class="tiny muted">Contaste ${money(store.conteo.total)} el ${fmtDL(store.conteo.fecha)}, después ganaste ${money(pq.entra)} y salieron ${money(pq.sale)} en efectivo, débito y resúmenes pagados.</p>`
+          : `<p class="small muted">Poné cuánto tenés hoy en cada lugar. Desde ahí la app lleva la cuenta sola: suma lo que ganás, resta lo que gastás en efectivo o débito y los resúmenes que pagás. Las compras con tarjeta restan recién cuando pagás el resumen.</p>`}
+        <p class="tiny muted">Dejá vacío lo que esté en $0.</p>
+        ${bils.map((b) => `<div class="field"><label for="ct-${esc(b.id)}">${esc(b.nombre)}</label>
+          <input id="ct-${esc(b.id)}" data-bil="${esc(b.id)}" type="text" inputmode="numeric" data-num placeholder="${b.saldo != null ? `La última vez: ${fmtN(b.saldo)}` : "$"}"></div>`).join("")}
+        <div class="conteo-res" id="ct-res" aria-live="polite">Contaste: $0</div>
+        ${hist.length ? `<div class="sheet-section"><h3>Conteos anteriores</h3>
+          ${delMes ? `<p class="small">Este mes ${delMes < 0 ? `se te fueron <b>${money(-delMes)}</b> sin anotar` : `te sobraron <b>${money(delMes)}</b> de más`}.</p>` : ""}
+          ${hist.map((x) => `<div class="tiny muted">${fmtDL(x.fecha)}: deberías tener ${money(x.esperado)}, contaste ${money(x.contado)}: ${difTxt(x.dif)}.</div>`).join("")}</div>` : ""}
+        <div class="sheet-actions"><span></span><div><button class="btn" type="button" data-cancel>Cancelar</button><button class="btn btn-primary" type="submit">Guardar</button></div></div>
+      </form>`);
+    const inputs = [...form.querySelectorAll("[data-bil]")];
+    const total = () => inputs.reduce((s, i) => s + (parseInt0(i.value) || 0), 0);
+    const res = form.querySelector("#ct-res");
+    const pintar = () => {
+      const t = total();
+      if (!inputs.some((i) => i.value.trim())) { res.className = "conteo-res"; res.textContent = pq ? `Contá y anotá lo que tenés: te digo si coincide con ${money(pq.esperado)}.` : "Contaste: $0"; return; }
+      if (!pq) { res.className = "conteo-res"; res.textContent = `Contaste: ${money(t)}`; return; }
+      const d = t - pq.esperado;
+      res.className = "conteo-res " + (Math.abs(d) <= 1000 ? "ok" : d < 0 ? "bad" : "");
+      res.textContent = `Contaste ${money(t)}: ${d === 0 ? "coincide justo" : d < 0 ? `te faltan ${money(-d)} sin anotar` : `te sobran ${money(d)}`}.`;
+    };
+    form.addEventListener("input", pintar); pintar();
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (!inputs.some((i) => i.value.trim())) { toast("Poné cuánto tenés en al menos un lugar."); return; }
+      const t = total(), hoy = today();
+      const ok = save(() => {
+        for (const i of inputs) { const b = store.billeteras.find((x) => x.id === i.dataset.bil); if (b) Object.assign(b, { saldo: parseInt0(i.value) || 0, actualizado: hoy }); }
+        if (pq) { store.conteos.push({ fecha: hoy, esperado: pq.esperado, contado: t, dif: t - pq.esperado }); store.conteos = store.conteos.slice(-60); }
+        const incluidos = [...store.ingresos, ...store.gastos].filter((x) => x.fecha === hoy).map((x) => x.id)
+          .concat(Object.entries(store.resumenes).filter(([, r]) => r && r.pagado === hoy).map(([k]) => "r:" + k));
+        store.conteo = { fecha: hoy, total: t, incluidos };
+      }, pq ? `Guardado: ${difTxt(t - pq.esperado).replace("coincidía", "coincide").replace("faltaban", "faltan").replace("sobraban", "sobran")}` : "Listo: desde ahora la app lleva la cuenta");
+      if (ok) closeSheet();
+    });
+  }
+  document.addEventListener("click", (e) => { if (e.target.closest("[data-contar]")) openConteo(); });
+
   /* ---------- Render: cabecera y mes ---------- */
   function renderHeader() {
     const d = new Date();
@@ -784,9 +872,13 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
     $("#mes-summary").innerHTML = `
       <div class="sum"><span>Cobrás</span><b>${money(r.cobras)}</b></div>
       <div class="sum"><span>Gastaste</span><b>${money(r.gastado)}</b></div>
-      <div class="sum ${r.queda >= 0 ? "ok" : "bad"}"><span>Te queda</span><b>${money(r.queda)}</b></div>`;
+      ${quedaHtml(r)}`;
     const det = ingresosDetalle(curMonth);
-    $("#mes-forecast").innerHTML = `${det.real || det.est ? `De lo que cobrás, <b>${money(det.real)}</b> ya lo anotaste y <b>${money(det.est)}</b> es lo estimado para los días que faltan (los días que pasan sin anotar no suman). ` : ""}Si pagás todos los fijos y no te pasás de los topes, terminás el mes con <b>${money(r.final)}</b> para ahorrar.`;
+    const pq = curMonth === mk(today()) ? plataQueda() : null;
+    const conteoTxt = curMonth !== mk(today()) ? "" : pq
+      ? `<b>Te queda</b> es la plata que deberías tener entre tus cuentas y el efectivo, según lo anotado desde que la contaste el ${fmtD(store.conteo.fecha)}. Tocalo para contarla de nuevo y ver si coincide. `
+      : `Tocá <b>Te queda</b> y contá cuánta plata tenés: desde ahí la app la lleva sola. `;
+    $("#mes-forecast").innerHTML = conteoTxt + `${det.real || det.est ? `De lo que cobrás, <b>${money(det.real)}</b> ya lo anotaste y <b>${money(det.est)}</b> es lo estimado para los días que faltan (los días que pasan sin anotar no suman). ` : ""}Si pagás todos los fijos y no te pasás de los topes, terminás el mes con <b>${money(r.final)}</b> para ahorrar.`;
     renderGanancias();
 
     const pagos = store.fijos.filter((f) => f.tipo === "pago");
