@@ -415,7 +415,7 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
 <script>
 (() => {
   const STORE_KEY = "mis-finanzas-v1";
-  const APP_VERSION = "v35"; // igual que VERSION en sw.js: se muestra en "Datos y copias"
+  const APP_VERSION = "v36"; // igual que VERSION en sw.js: se muestra en "Datos y copias"
   const BACKUP_KEY = "mis-finanzas-ultima-copia";
   const BACKUP_DIAS = 30;
   // Copia automática en Google Drive (v30): el link del Apps Script de Agus vive solo en este celu, nunca en el repo ni en las copias
@@ -934,10 +934,18 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
     // Día a día: todo lo que pasó en el mes, día por día: ganancias, gastos (también los fijos que pagaste) y pagos de tarjetas.
     const movs = [
       ...store.ingresos.filter((x) => mk(x.fecha) === curMonth).map((x) => ({ tipo: "ingreso", fecha: x.fecha, x })),
-      ...gastosMes(curMonth).map((g) => ({ tipo: "gasto", fecha: g.fecha, g })),
+      // v36 (pedido de Agus): las cuotas de compras de meses anteriores van aparte, abajo ("Cuotas de este mes"), así arriba quedan los movimientos del día
+      ...gastosMes(curMonth).filter((g) => !(g.cuotaN > 1)).map((g) => ({ tipo: "gasto", fecha: g.fecha, g })),
       ...Object.entries(store.resumenes).filter(([, r]) => r.pagado && mk(r.pagado) === curMonth).map(([key, r]) => ({ tipo: "tarjeta", fecha: r.pagado, key, r })),
     ];
-    if (!movs.length) $("#list-gastos").innerHTML = `<div class="empty">No hay nada anotado en ${esc(mesLabel(curMonth))}. Escribilo arriba, por ejemplo: “hoy hice 95 mil, súper 25000, gnc 7500”.</div>`;
+    const cuotasMes = gastosMes(curMonth).filter((g) => g.cuotaN > 1).sort((a, b) => a.fecha.localeCompare(b.fecha));
+    const cuotasHtml = !cuotasMes.length ? "" : `<div class="day-title">Cuotas de este mes · −${money(cuotasMes.reduce((t, g) => t + g.monto, 0))}</div>
+      <div class="tiny muted">Compras de meses anteriores que este mes pagás en cuotas.</div>` + cuotasMes.map((g) => `
+          <div class="row no-check"><button class="row-btn" type="button" data-edit="gastos" data-id="${esc(g.id)}">
+            <span><span class="name">${esc(g.desc)} (cuota ${g.cuotaN} de ${g.cuotas})</span><br><span class="meta">${fmtD(g.fecha)} · ${esc(g.cat || "Otros")} · ${esc(MEDIOS[g.medio] || "")} · total ${money(g.montoTotal)}</span></span>
+            <span class="amt">−${money(g.monto)}</span></button></div>`).join("");
+    if (!movs.length && !cuotasMes.length) $("#list-gastos").innerHTML = `<div class="empty">No hay nada anotado en ${esc(mesLabel(curMonth))}. Escribilo arriba, por ejemplo: “hoy hice 95 mil, súper 25000, gnc 7500”.</div>`;
+    else if (!movs.length) $("#list-gastos").innerHTML = `<div class="rows">${cuotasHtml}</div>`;
     else {
       const todos = [...new Set(movs.map((m) => m.fecha))].sort().reverse();
       const orden = { ingreso: 0, gasto: 1, tarjeta: 2 };
@@ -972,7 +980,7 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
         const sale = todosDia.filter((m) => m.tipo === "gasto").reduce((t, m) => t + m.g.monto, 0);
         const tot = [entra ? `<span class="in">+${money(entra)}</span>` : "", sale ? `−${money(sale)}` : ""].filter(Boolean).join(" · ");
         return `<div class="day-title">${esc(diaLabel(d))}${tot ? " · " + tot : ""}</div>` + l.map(fila).join("");
-      }).join("")}</div>${enOrden.length > VER_DIA ? `<button class="btn ver-mas" type="button" data-ver-dia>${verTodoDia ? "Ver menos" : `Ver más (${ocultos} ${ocultos === 1 ? "movimiento" : "movimientos"} más)`}</button>` : ""}`;
+      }).join("")}</div>${enOrden.length > VER_DIA ? `<button class="btn ver-mas" type="button" data-ver-dia>${verTodoDia ? "Ver menos" : `Ver más (${ocultos} ${ocultos === 1 ? "movimiento" : "movimientos"} más)`}</button>` : ""}${cuotasHtml ? `<div class="rows">${cuotasHtml}</div>` : ""}`;
     }
 
     const all = gastosMes(curMonth);
