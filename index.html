@@ -144,6 +144,9 @@ main .wrap { padding-block: 18px 64px; }
 .sum.ok { background: var(--ok-bg); border-color: transparent; color: var(--ok); }
 .sum.bad { background: var(--bad-bg); border-color: transparent; color: var(--bad); }
 .sum.ok span, .sum.bad span { color: inherit; }
+.d10-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.d10-head .tiny { letter-spacing: .1em; text-transform: uppercase; }
+.d10-falta { font-weight: 600; }
 button.sum { font: inherit; text-align: left; cursor: pointer; color: inherit; }
 button.sum.ok { color: var(--ok); } button.sum.bad { color: var(--bad); }
 .sum .sum-hint { font-size: 12px; font-weight: 600; text-decoration: underline; }
@@ -321,6 +324,7 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
       </div>
 
       <div class="panel" data-subpanel="resumen">
+        <div id="dia10"></div>
         <div class="summary" id="mes-summary"></div>
         <div class="forecast muted" id="mes-forecast"></div>
         <div class="panel-head">
@@ -415,7 +419,7 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
 <script>
 (() => {
   const STORE_KEY = "mis-finanzas-v1";
-  const APP_VERSION = "v36"; // igual que VERSION en sw.js: se muestra en "Datos y copias"
+  const APP_VERSION = "v37"; // igual que VERSION en sw.js: se muestra en "Datos y copias"
   const BACKUP_KEY = "mis-finanzas-ultima-copia";
   const BACKUP_DIAS = 30;
   // Copia automática en Google Drive (v30): el link del Apps Script de Agus vive solo en este celu, nunca en el repo ni en las copias
@@ -515,7 +519,7 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
       mant: MANT_INICIAL.map((r) => ({ ...r, id: newId() })), mantConf: { kmPorMes: 4000, colchon: 10 }, fijos: [], gastos: [], ingresos: [], compras: [], inversiones: [], deudas: [], fotosInv: [], ahorros: [], ahorroConf: { porSemana: 0 },
       tarjetas: JSON.parse(JSON.stringify(TARJETAS_INICIALES)), resumenes: {}, dolar: null,
       billeteras: BILLETERAS_INICIALES.map((b) => ({ ...b, saldo: null, tna: null, actualizado: null })),
-      conteo: null, conteos: [],
+      conteo: null, conteos: [], dia10: { apartados: {} },
     };
   }
   function normalize(d) {
@@ -539,6 +543,10 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
     out.billeterasBorradas = borradas;
     for (const b of BILLETERAS_INICIALES) if (!borradas.includes(b.id) && !out.billeteras.some((x) => x.id === b.id)) out.billeteras.push({ ...b, saldo: null, tna: null, actualizado: null });
     if (d.conteo && typeof d.conteo === "object" && /^\d{4}-\d\d-\d\d$/.test(d.conteo.fecha || "")) out.conteo = { fecha: d.conteo.fecha, total: Number(d.conteo.total) || 0, incluidos: Array.isArray(d.conteo.incluidos) ? d.conteo.incluidos.map(String) : [] };
+    // v37: lo apartado para cada día 10 ({ "AAAA-MM-10": monto }) y qué fijos se pagan ese día (`dia10: "si"`; el alquiler, de entrada)
+    if (d.dia10 && typeof d.dia10 === "object" && d.dia10.apartados && typeof d.dia10.apartados === "object")
+      for (const [k, v] of Object.entries(d.dia10.apartados)) if (/^\d{4}-\d\d-\d\d$/.test(k) && Number(v) >= 0) out.dia10.apartados[k] = Number(v);
+    if (!out.fijos.some((f) => "dia10" in f)) out.fijos.forEach((f) => { if (f.tipo === "pago" && /alquiler/i.test(f.nombre || "")) f.dia10 = "si"; });
     if (Array.isArray(d.conteos)) out.conteos = d.conteos.filter((x) => x && typeof x === "object" && x.fecha);
     if (d.ingreso && typeof d.ingreso === "object") {
       const fr = ["diario", "semanal", "mensual"].includes(d.ingreso.frecuencia) ? d.ingreso.frecuencia : "semanal";
@@ -863,6 +871,76 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
   }
   document.addEventListener("click", (e) => { if (e.target.closest("[data-contar]")) openConteo(); });
 
+  /* ---------- Para el día 10 (v37, pedido de Agus) ----------
+     El día 10 paga el alquiler y las tarjetas (Mercado Pago, Brubank): suma lo que vence hasta el próximo 10 (los fijos
+     marcados `dia10` que no estén pagos ese mes + los resúmenes sin pagar de cada tarjeta que vencen desde hoy hasta ese día;
+     si el resumen sigue abierto, lo anotado hasta ahora, que puede subir) y lo compara con lo apartado
+     (`store.dia10.apartados[fecha del 10]`). Dice cuánto falta por semana y por día de trabajo, y si va atrasado
+     contra un ritmo parejo desde el 10 anterior. */
+  function proximo10() {
+    const h = today(), [y, m] = h.split("-").map(Number);
+    return Number(h.slice(8)) <= 10 ? ymd(y, m, 10) : ymd(y, m + 1, 10);
+  }
+  function dia10Calc() {
+    const obj = proximo10(), hoy = today(), items = [];
+    for (const f of store.fijos.filter((x) => x.tipo === "pago" && x.dia10 === "si")) {
+      const pago = fijoPago(f, mk(obj));
+      items.push({ nombre: f.nombre, monto: pago ? pago.monto : (f.monto || 0), pagado: !!pago, meta: pago ? "Ya lo pagaste" : "Gasto fijo" });
+    }
+    for (const { t, list } of buildCards()) for (const c of list) {
+      if (c.vence < hoy || c.vence > obj || !(c.total > 0)) continue;
+      items.push({ nombre: t.nombre, monto: c.total, pagado: !!c.pagado,
+        meta: c.pagado ? "Ya lo pagaste" : `Vence el ${fmtD(c.vence)}${c.est ? " (estimado)" : ""} · ${c.cerrado ? "resumen cerrado" : `todavía abierto (cierra el ${fmtD(c.cierre)}): puede subir`}` });
+    }
+    items.sort((a, b) => a.pagado - b.pagado || b.monto - a.monto);
+    const necesitas = items.filter((i) => !i.pagado).reduce((t, i) => t + i.monto, 0);
+    const apartado = store.dia10.apartados[obj] || 0;
+    const falta = Math.max(0, Math.round(necesitas - apartado));
+    const dias = daysBetween(hoy, obj);
+    const semanas = Math.max(1, Math.ceil(dias / 7));
+    let diasTrabajo = 0;
+    for (let d = hoy; d < obj; d = addDays(d, 1)) if ((store.ingreso.dias || [1, 2, 3, 4, 5, 6]).includes(parseIso(d).getDay())) diasTrabajo++;
+    // Ritmo parejo: desde el 10 anterior (o el 11) hasta este 10, lo apartado debería ir creciendo de a poco
+    const [oy, om] = obj.split("-").map(Number);
+    const inicio = addDays(ymd(oy, om - 1, 10), 1), largo = Math.max(1, daysBetween(inicio, obj));
+    const ideal = Math.round(necesitas * Math.min(1, Math.max(0, daysBetween(inicio, hoy) + 1) / largo));
+    return { obj, items, necesitas, apartado, falta, dias, semanas, diasTrabajo, ideal, atraso: Math.max(0, ideal - apartado) };
+  }
+  function renderDia10() {
+    const el = $("#dia10");
+    if (curMonth !== mk(today())) { el.innerHTML = ""; return; }
+    const r = dia10Calc();
+    if (!r.items.length) { el.innerHTML = ""; return; }
+    const listo = r.falta === 0;
+    const pill = listo ? `<span class="pill ok">Ya lo tenés</span>` : r.atraso > Math.max(10000, r.necesitas * 0.05) ? `<span class="pill bad">Vas atrasado</span>` : `<span class="pill ok">Vas bien</span>`;
+    const cuando = r.dias === 0 ? "hoy" : r.dias === 1 ? "mañana" : `en ${r.dias} días`;
+    const consejo = listo ? `Ya tenés apartado todo lo del ${fmtD(r.obj)}.`
+      : r.dias === 0 ? `Hoy es el día: te faltan <b>${money(r.falta)}</b>.`
+      : r.dias <= 7 ? `Te faltan <b>${money(r.falta)}</b> para el ${fmtD(r.obj)}${r.diasTrabajo > 1 ? `: unos <b>${money(Math.ceil(r.falta / r.diasTrabajo))}</b> por cada día que trabajes hasta ese día` : ""}.`
+      : `Te faltan <b>${money(r.falta)}</b>: apartá <b>${money(Math.ceil(r.falta / r.semanas))}</b> por semana${r.diasTrabajo ? ` (unos ${money(Math.ceil(r.falta / r.diasTrabajo))} por cada día que trabajes)` : ""} hasta el ${fmtD(r.obj)}.`;
+    // Con la plata que tiene hoy en total ("Te queda"), ¿alcanzaría?
+    const pq = plataQueda();
+    const hoyTxt = !listo && pq ? `<div class="tiny muted">Hoy tenés en total ${money(pq.esperado)} (Te queda): ${pq.esperado >= r.necesitas ? `alcanzaría para todo, si no lo gastás antes` : `te faltarían ${money(r.necesitas - pq.esperado)} aunque juntes todo`}.</div>` : "";
+    const atrasoTxt = !listo && r.atraso > Math.max(10000, r.necesitas * 0.05) ? `<div class="tiny muted">Para ir parejo, a esta altura tendrías que tener apartado ${money(r.ideal)}.</div>` : "";
+    const ant = Object.keys(store.dia10.apartados).filter((k) => k < r.obj && store.dia10.apartados[k] > 0).sort().pop();
+    const antTxt = !r.apartado && ant ? `<div class="tiny muted">Para el ${fmtD(ant)} tenías apartado ${money(store.dia10.apartados[ant])}. Si te sobró algo, tocá “Cambiar el total”.</div>` : "";
+    el.innerHTML = `<div class="card">
+      <div class="d10-head"><div><div class="tiny muted">Para el ${fmtD(r.obj)} · ${cuando}</div><div class="big">${money(r.necesitas)}</div></div>${pill}</div>
+      <div class="rows">${r.items.map((i) => `<div class="row no-check${i.pagado ? " neutral" : ""}"><span><span class="name">${i.pagado ? "✓ " : ""}${esc(i.nombre)}</span><br><span class="meta">${esc(i.meta)}</span></span><span class="amt">${money(i.monto)}</span></div>`).join("")}</div>
+      <div class="kv"><span>Apartado: <b>${money(r.apartado)}</b></span></div>
+      <div class="small d10-falta">${consejo}</div>${hoyTxt}${atrasoTxt}${antTxt}
+      <div class="actions"><button class="btn btn-primary btn-sm" type="button" data-d10-sumar>+ Aparté plata</button><button class="btn btn-sm" type="button" data-d10-total>Cambiar el total</button></div>
+      <div class="tiny muted">Lo apartado es plata que guardás aparte (por ejemplo, en una reserva de Mercado Pago) para el 10. Qué fijos cuentan acá: Fijos → Editar → “¿Lo pagás el día 10?”.</div>
+    </div>`;
+  }
+  document.addEventListener("click", (e) => {
+    const obj = proximo10();
+    if (e.target.closest("[data-d10-sumar]")) openSimple({ title: `Aparté para el ${fmtD(obj)}`, label: "¿Cuánto apartaste ahora?", value: null,
+      onSave: (n) => n > 0 && save(() => { store.dia10.apartados[obj] = (store.dia10.apartados[obj] || 0) + n; }, `Apartado: ${money((store.dia10.apartados[obj] || 0) + n)}`) });
+    if (e.target.closest("[data-d10-total]")) openSimple({ title: `Apartado para el ${fmtD(obj)}`, label: "¿Cuánto tenés apartado en total?", value: store.dia10.apartados[obj] || 0,
+      onSave: (n) => save(() => { store.dia10.apartados[obj] = n; }, `Apartado: ${money(n)}`) });
+  });
+
   /* ---------- Render: cabecera y mes ---------- */
   function renderHeader() {
     const d = new Date();
@@ -876,6 +954,7 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
       <div class="sum"><span>Gastaste</span><b>${money(r.gastado)}</b></div>
       ${quedaHtml(r)}`;
     const det = ingresosDetalle(curMonth);
+    renderDia10();
     const pq = curMonth === mk(today()) ? plataQueda() : null;
     const conteoTxt = curMonth !== mk(today()) ? "" : pq
       ? `<b>Te queda</b> es la plata que deberías tener entre tus cuentas y el efectivo, según lo anotado desde que la contaste el ${fmtD(store.conteo.fecha)}. Tocalo para contarla de nuevo y ver si coincide. `
@@ -2071,6 +2150,7 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
       { k: "medio", l: "Con qué lo pagás", t: "select", opts: MEDIO_OPTS },
       { k: "cat", l: "Categoría", t: "select", opts: CATS.map((c) => [c, c]), hint: "En los topes, se suman los gastos de esta categoría." },
       { k: "alias", l: "Otras formas de nombrarlo", t: "text", hint: "Separadas por coma, para la línea rápida. Ej: gimnasio" },
+      { k: "dia10", l: "¿Lo pagás el día 10?", t: "select", opts: [["no", "No"], ["si", "Sí: que cuente en “Para el 10”"]] },
       { k: "debitoDia", l: "Débito automático: día del mes", t: "money", hint: "Si se cobra solo (por ejemplo, de la tarjeta), el día que se debita: ese día se marca pagado solo. Vacío si lo pagás a mano." },
       { k: "nota", l: "Nota", t: "text" },
     ]},
