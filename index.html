@@ -152,6 +152,14 @@ button.sum.ok { color: var(--ok); } button.sum.bad { color: var(--bad); }
 .sum .sum-hint { font-size: 12px; font-weight: 600; text-decoration: underline; }
 .conteo-res { border-radius: 10px; padding: 10px 12px; font-weight: 600; background: var(--sunken); border: 1px solid var(--line); }
 .conteo-res.ok { background: var(--ok-bg); color: var(--ok); border-color: transparent; }
+.check-line { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; padding: 10px 12px; border-radius: 10px; background: var(--sunken); border: 1px solid var(--line); }
+.check-line input { width: 22px; height: 22px; flex: none; margin-top: 1px; }
+.ct-hist { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
+.ct-hist .linkbtn { font-size: 13px; flex: none; }
+.cuenta { display: grid; grid-template-columns: 1fr 76px 44px 44px; gap: 6px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.cuenta input { min-width: 0; }
+.cuenta .cu-del { grid-column: 1 / -1; justify-self: start; }
+.plata .btn:not(.btn-primary) { background: var(--head-cell); color: var(--head-fg); border-color: color-mix(in srgb, var(--head-fg) 25%, transparent); }
 .conteo-res.bad { background: var(--bad-bg); color: var(--bad); border-color: transparent; }
 .forecast { font-size: 15px; }
 .forecast b { font-variant-numeric: tabular-nums; }
@@ -324,6 +332,7 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
       </div>
 
       <div class="panel" data-subpanel="resumen">
+        <div id="avisos" class="panel" style="gap:10px"></div>
         <div id="dia10"></div>
         <div class="summary" id="mes-summary"></div>
         <div class="forecast muted" id="mes-forecast"></div>
@@ -419,7 +428,7 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
 <script>
 (() => {
   const STORE_KEY = "mis-finanzas-v1";
-  const APP_VERSION = "v37"; // igual que VERSION en sw.js: se muestra en "Datos y copias"
+  const APP_VERSION = "v38"; // igual que VERSION en sw.js: se muestra en "Datos y copias"
   const BACKUP_KEY = "mis-finanzas-ultima-copia";
   const BACKUP_DIAS = 30;
   // Copia automática en Google Drive (v30): el link del Apps Script de Agus vive solo en este celu, nunca en el repo ni en las copias
@@ -433,7 +442,7 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
   const MEDIOS = { efectivo: "Efectivo / débito", visa: "Visa Macro", mp: "Mercado Pago", brubank: "Brubank Open" };
   const MEDIO_OPTS = Object.entries(MEDIOS);
   const AUTO_CATS = ["GNC", "Peajes", "Mantenimiento del auto", "Seguro del auto", "Otros del auto"];
-  const CATS = ["Comida y súper", "Salidas", ...AUTO_CATS, "Transporte", "Casa", "Salud", "Deporte", "Personal", "Suscripciones", "Impuestos", "Otros"];
+  const CATS = ["Comida y súper", "Salidas", ...AUTO_CATS, "Transporte", "Casa", "Salud", "Deporte", "Personal", "Suscripciones", "Impuestos", "Otros", "Sin anotar"];
   const TIPOS_INV = ["Renta fija", "Renta variable", "Cripto", "Sin clasificar"];
   const OBJETIVO = [
     { tipo: "Renta fija", pct: 50, detalle: "Staking cripto" },
@@ -508,8 +517,8 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
   /* ---------- Datos guardados en el celu ---------- */
   // Todas las cuentas en pesos y el efectivo: suman en "Te queda" (v33). Los dólares de garantía de la Brubank Open no van.
   const BILLETERAS_INICIALES = [
-    { id: "nx", nombre: "Naranja X" }, { id: "mpw", nombre: "Mercado Pago" }, { id: "bru", nombre: "Brubank" },
-    { id: "gal", nombre: "Galicia" }, { id: "efe", nombre: "Efectivo" }, { id: "didi", nombre: "Didi (saldo a favor)" },
+    { id: "efe", nombre: "Efectivo" }, { id: "nx", nombre: "Naranja X" }, { id: "mpw", nombre: "Mercado Pago" },
+    { id: "bru", nombre: "Brubank" }, { id: "didi", nombre: "Didi (saldo a favor)" }, { id: "gal", nombre: "Galicia" },
   ];
   // Aclaraciones en "Contar mi plata" (v34): la plata para dar cambio no se cuenta (Agus no la anota nunca)
   const BILLETERA_AYUDA = { efe: "Sin contar la plata que tenés para dar cambio.", didi: "Lo que te queda a favor en la app de Didi." };
@@ -628,6 +637,18 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
       });
       out.seedVersion = 14;
     }
+    if (out.seedVersion < 15) {
+      /* v38 (pedido de Agus): Efectivo primero y Naranja X segundo; las demás cuentas quedan en el orden que tenían. */
+      const pri = ["efe", "nx"]; const pos = (b) => { const i = pri.indexOf(b.id); return i < 0 ? 99 : i; };
+      out.billeteras.sort((a, b) => pos(a) - pos(b));
+      /* El fijo "Comida y súper" de tipo pago estaba repetido (ya hay un tope con ese nombre): se saca, porque la comida
+         se anota día a día. Lo que se anotó con él pasa a la categoría Comida y súper. */
+      const nn = (t) => sinAcento(t).trim();
+      const rep = out.fijos.filter((f) => f.tipo === "pago" && /comida/.test(nn(f.nombre)) && out.fijos.some((t) => t.tipo === "tope" && nn(t.nombre) === nn(f.nombre)));
+      for (const f of rep) out.gastos.forEach((g) => { if (g.fijoId === f.id || (g.cat === "Casa" && nn(g.desc) === nn(f.nombre))) { g.cat = "Comida y súper"; delete g.fijoId; } });
+      out.fijos = out.fijos.filter((f) => !rep.includes(f));
+      out.seedVersion = 15;
+    }
     return out;
   }
   function loadStore() {
@@ -656,7 +677,7 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
   const automaticos = () => { const a = aplicarAutomaticos(); const b = aplicarDebitos(); return a || b; };
   let store = loadStore();
   if (automaticos()) persist();
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && automaticos()) { persist(); renderAll(); } });
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState !== "visible") return; if (automaticos()) { persist(); renderAll(); } else renderAvisos(); });
   function persist() { try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); } catch (_) {} nubeProgramar(); }
   try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (_) {}
 
@@ -813,8 +834,8 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
     let entra = 0, sale = 0;
     for (const x of store.ingresos) if (despues(x.fecha, x.id)) entra += x.monto || 0;
     for (const g of store.gastos) if (!g.previo && (g.medio || "efectivo") === "efectivo" && despues(g.fecha, g.id)) sale += g.monto || 0;
-    const mias = new Set(store.billeteras.map((b) => b.id));
-    for (const [k, r] of Object.entries(store.resumenes)) if (r && r.pagado && mias.has(r.pagadoDe) && despues(r.pagado, "r:" + k)) sale += r.pagadoMonto || 0;
+    // pagadoDe = una de tus cuentas (aunque después la borres); null = "Otra cuenta" (no sale de lo contado)
+    for (const [k, r] of Object.entries(store.resumenes)) if (r && r.pagado && r.pagadoDe && despues(r.pagado, "r:" + k)) sale += r.pagadoMonto || 0;
     return { entra, sale, esperado: Math.round(c.total + entra - sale) };
   }
   function quedaHtml(r) {
@@ -838,21 +859,34 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
         ${bils.map((b) => `<div class="field"><label for="ct-${esc(b.id)}">${esc(b.nombre)}</label>${BILLETERA_AYUDA[b.id] ? `<span class="hint">${esc(BILLETERA_AYUDA[b.id])}</span>` : ""}
           <input id="ct-${esc(b.id)}" data-bil="${esc(b.id)}" type="text" inputmode="numeric" data-num placeholder="${b.saldo != null ? `La última vez: ${fmtN(b.saldo)}` : "$"}"></div>`).join("")}
         <div class="conteo-res" id="ct-res" aria-live="polite">Contaste: $0</div>
+        <label class="check-line" id="ct-sin" hidden><input type="checkbox" id="ct-sin-cb" checked> <span id="ct-sin-txt"></span></label>
+        <p class="tiny muted" id="ct-mas" hidden>Si te sobra porque te prestaron plata, anotalo en Deudas; si cobraste algo que no anotaste, anotalo como ganancia.</p>
         ${hist.length ? `<div class="sheet-section"><h3>Conteos anteriores</h3>
           ${delMes ? `<p class="small">Este mes ${delMes < 0 ? `se te fueron <b>${money(-delMes)}</b> sin anotar` : `te sobraron <b>${money(delMes)}</b> de más`}.</p>` : ""}
-          ${hist.map((x) => `<div class="tiny muted">${fmtDL(x.fecha)}: deberías tener ${money(x.esperado)}, contaste ${money(x.contado)}: ${difTxt(x.dif)}.</div>`).join("")}</div>` : ""}
+          ${hist.map((x, i) => `<div class="ct-hist"><span class="tiny muted">${fmtDL(x.fecha)}: deberías tener ${money(x.esperado)}, contaste ${money(x.contado)}: ${difTxt(x.dif)}${x.anotado ? " (anotado como gasto “Sin anotar”)" : ""}.</span><button class="linkbtn" type="button" data-ct-del="${i}">Borrar</button></div>`).join("")}
+          <p class="tiny muted">“Borrar” saca un conteo mal hecho de esta lista. Lo que tenés ahora sale siempre del último que guardaste.</p></div>` : ""}
         <div class="sheet-actions"><span></span><div><button class="btn" type="button" data-cancel>Cancelar</button><button class="btn btn-primary" type="submit">Guardar</button></div></div>
       </form>`);
     const inputs = [...form.querySelectorAll("[data-bil]")];
     const total = () => inputs.reduce((s, i) => s + (parseInt0(i.value) || 0), 0);
     const res = form.querySelector("#ct-res");
+    const sin = form.querySelector("#ct-sin"), mas = form.querySelector("#ct-mas");
+    form.querySelectorAll("[data-ct-del]").forEach((b) => b.addEventListener("click", () => {
+      if (!b.classList.contains("armed")) { b.classList.add("armed"); b.textContent = "¿Seguro? Tocá de nuevo"; return; }
+      const x = hist[Number(b.dataset.ctDel)];
+      if (save(() => { store.conteos = store.conteos.filter((c) => c !== x); }, "Conteo borrado de la lista")) b.closest(".ct-hist").remove();
+    }));
     const pintar = () => {
       const t = total();
+      sin.hidden = true; mas.hidden = true;
       if (!inputs.some((i) => i.value.trim())) { res.className = "conteo-res"; res.textContent = pq ? `Contá y anotá lo que tenés: te digo si coincide con ${money(pq.esperado)}.` : "Contaste: $0"; return; }
       if (!pq) { res.className = "conteo-res"; res.textContent = `Contaste: ${money(t)}`; return; }
       const d = t - pq.esperado;
       res.className = "conteo-res " + (Math.abs(d) <= 1000 ? "ok" : d < 0 ? "bad" : "");
       res.textContent = `Contaste ${money(t)}: ${d === 0 ? "coincide justo" : d < 0 ? `te faltan ${money(-d)} sin anotar` : `te sobran ${money(d)}`}.`;
+      // v38: lo que falta se puede anotar como gasto "Sin anotar", así el mes cierra con la plata real
+      if (d < -1000) { sin.hidden = false; form.querySelector("#ct-sin-txt").textContent = `Anotar los ${money(-d)} que faltan como gasto “Sin anotar”, así los números del mes cierran con tu plata real. Si después te acordás qué fue, lo cambiás en Día a día.`; }
+      else if (d > 1000) mas.hidden = false;
     };
     form.addEventListener("input", pintar); pintar();
     form.addEventListener("submit", (e) => {
@@ -861,7 +895,9 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
       const t = total(), hoy = today();
       const ok = save(() => {
         for (const i of inputs) { const b = store.billeteras.find((x) => x.id === i.dataset.bil); if (b) Object.assign(b, { saldo: parseInt0(i.value) || 0, actualizado: hoy }); }
-        if (pq) { store.conteos.push({ fecha: hoy, esperado: pq.esperado, contado: t, dif: t - pq.esperado }); store.conteos = store.conteos.slice(-60); }
+        const anotar = pq && !sin.hidden && form.querySelector("#ct-sin-cb").checked;
+        if (anotar) store.gastos.push({ id: newId(), fecha: hoy, desc: "Gastos sin anotar (conteo)", monto: pq.esperado - t, cat: "Sin anotar", medio: "efectivo", cuotas: 1, sinAnotar: true });
+        if (pq) { store.conteos.push({ fecha: hoy, esperado: pq.esperado, contado: t, dif: t - pq.esperado, ...(anotar ? { anotado: true } : {}) }); store.conteos = store.conteos.slice(-60); }
         const incluidos = [...store.ingresos, ...store.gastos].filter((x) => x.fecha === hoy).map((x) => x.id)
           .concat(Object.entries(store.resumenes).filter(([, r]) => r && r.pagado === hoy).map(([k]) => "r:" + k));
         store.conteo = { fecha: hoy, total: t, incluidos };
@@ -869,7 +905,114 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
       if (ok) closeSheet();
     });
   }
-  document.addEventListener("click", (e) => { if (e.target.closest("[data-contar]")) openConteo(); });
+  document.addEventListener("click", (e) => { if (e.target.closest("[data-contar]")) openConteo(); if (e.target.closest("[data-cuentas]")) openCuentas(); });
+
+  /* ---------- Mis cuentas (v38): agregar, renombrar, ordenar y borrar ----------
+     Es la misma lista de "Contar mi plata" y de Tarjetas. Las cuentas que trae la app y se borran quedan en `billeterasBorradas`
+     para que normalize() no las vuelva a agregar. */
+  function openCuentas() {
+    const lista = store.billeteras.map((b) => ({ ...b }));
+    const borradas = [];
+    const form = mountSheet(`
+      <form class="sheet" role="dialog" aria-modal="true" aria-labelledby="cu-title">
+        <h2 id="cu-title">Mis cuentas</h2>
+        <p class="small muted">Las cuentas en pesos y el efectivo que suman en “Te queda”. Con las flechas cambiás el orden. La TNA es opcional (lo que rinde la cuenta por año).</p>
+        <div id="cu-list"></div>
+        <div><button class="btn btn-sm" type="button" id="cu-add">+ Agregar cuenta</button></div>
+        <div class="sheet-actions"><span></span><div><button class="btn" type="button" data-cancel>Cancelar</button><button class="btn btn-primary" type="submit">Guardar</button></div></div>
+      </form>`);
+    const box = form.querySelector("#cu-list");
+    const pintar = () => {
+      box.innerHTML = lista.map((b, i) => `<div class="cuenta" data-i="${i}">
+        <input type="text" class="cu-nom" aria-label="Nombre de la cuenta" placeholder="Nombre (ej. Ualá)" value="${esc(b.nombre || "")}">
+        <input type="text" class="cu-tna" inputmode="decimal" aria-label="TNA de ${esc(b.nombre || "la cuenta")}" placeholder="TNA %" value="${b.tna != null ? String(b.tna).replace(".", ",") : ""}">
+        <button class="btn btn-sm" type="button" data-cu-up aria-label="Subir ${esc(b.nombre || "")}" ${i === 0 ? "disabled" : ""}>↑</button>
+        <button class="btn btn-sm" type="button" data-cu-down aria-label="Bajar ${esc(b.nombre || "")}" ${i === lista.length - 1 ? "disabled" : ""}>↓</button>
+        <button class="linkbtn cu-del" type="button" data-cu-del>Borrar${b.saldo ? ` (tenía ${money(b.saldo)} cuando contaste)` : ""}</button>
+      </div>`).join("") || `<p class="small muted">No tenés cuentas. Agregá al menos el efectivo.</p>`;
+    };
+    pintar();
+    box.addEventListener("input", (e) => {
+      const fila = e.target.closest(".cuenta"); if (!fila) return; const b = lista[Number(fila.dataset.i)];
+      if (e.target.classList.contains("cu-nom")) b.nombre = e.target.value;
+      if (e.target.classList.contains("cu-tna")) b.tna = parseDec(e.target.value);
+    });
+    box.addEventListener("click", (e) => {
+      const fila = e.target.closest(".cuenta"); if (!fila) return; const i = Number(fila.dataset.i);
+      if (e.target.closest("[data-cu-up]") && i > 0) { [lista[i - 1], lista[i]] = [lista[i], lista[i - 1]]; pintar(); }
+      else if (e.target.closest("[data-cu-down]") && i < lista.length - 1) { [lista[i + 1], lista[i]] = [lista[i], lista[i + 1]]; pintar(); }
+      else if (e.target.closest("[data-cu-del]")) {
+        const d = e.target.closest("[data-cu-del]");
+        if (!d.classList.contains("armed")) { d.classList.add("armed"); d.textContent = "¿Seguro? Tocá de nuevo para borrarla"; return; }
+        borradas.push(lista[i].id); lista.splice(i, 1); pintar();
+      }
+    });
+    form.querySelector("#cu-add").addEventListener("click", () => {
+      lista.push({ id: newId(), nombre: "", saldo: null, tna: null, actualizado: null }); pintar();
+      const ins = box.querySelectorAll(".cu-nom"); ins[ins.length - 1].focus();
+    });
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const final = lista.map((b) => ({ ...b, nombre: String(b.nombre || "").trim() }));
+      if (final.some((b) => !b.nombre)) { toast("Poné el nombre de cada cuenta (o borrá la que está vacía)."); return; }
+      const ok = save(() => {
+        store.billeteras = final;
+        const iniciales = BILLETERAS_INICIALES.map((b) => b.id);
+        store.billeterasBorradas = [...new Set([...(store.billeterasBorradas || []), ...borradas.filter((id) => iniciales.includes(id))])];
+      }, borradas.length ? "Cuentas guardadas. Contá tu plata de nuevo para que el total quede bien" : "Cuentas guardadas");
+      if (ok) closeSheet();
+    });
+  }
+
+  /* ---------- Avisos del Resumen (v38) ----------
+     Conteo semanal (si hace 7 días o más que no contás), cierre del día (desde las 20 h: ¿anotaste todo?) y días que trabajaste
+     sin GNC anotado (últimos 7). "Ya anoté todo" y "No cargué" se guardan solo en este celu (no son datos de la app). */
+  const AVISO_KEY = "mis-finanzas-avisos";
+  const avisosGet = () => { try { const v = JSON.parse(localStorage.getItem(AVISO_KEY) || "{}"); return v && typeof v === "object" ? v : {}; } catch (_) { return {}; } };
+  const avisosSet = (v) => { try { localStorage.setItem(AVISO_KEY, JSON.stringify(v)); } catch (_) {} };
+  function gncSinAnotar() {
+    const ok = new Set(avisosGet().gncOk || []); const out = [];
+    const desde = new Date().getHours() >= 20 ? 0 : 1;
+    for (let k = desde; k <= 7; k++) {
+      const d = addDays(today(), -k);
+      const gano = store.ingresos.some((x) => x.fecha === d && x.monto > 0);
+      if (gano && !ok.has(d) && !store.gastos.some((g) => g.fecha === d && g.cat === "GNC")) out.push(d);
+    }
+    return out.reverse();
+  }
+  function renderAvisos() {
+    const el = $("#avisos");
+    if (curMonth !== mk(today()) || !hasData()) { el.innerHTML = ""; el.hidden = true; return; }
+    const hoy = today(), av = avisosGet(); let html = "";
+    if (store.conteo) {
+      const dc = daysBetween(store.conteo.fecha, hoy);
+      if (dc >= 7) html += `<div class="banner info"><span>Hace ${dc} días que no contás tu plata. Contala una vez por semana para ver si te quedó algo sin anotar.</span>
+        <button class="btn btn-sm" type="button" data-contar>Contar mi plata</button></div>`;
+    }
+    const gnc = gncSinAnotar();
+    if (gnc.length) html += `<div class="banner"><span>Trabajaste y no anotaste GNC: ${gnc.map((d) => d === hoy ? "hoy" : `${DIAS[parseIso(d).getDay()].slice(0, 3)} ${fmtD(d)}`).join(", ")}.</span>
+      <div class="actions"><button class="btn btn-sm" type="button" data-gnc-anotar="${gnc[0]}">Anotar GNC ${gnc[0] === hoy ? "de hoy" : `del ${fmtD(gnc[0])}`}</button><button class="btn btn-sm" type="button" data-gnc-no="${gnc[0]}">Ese día no cargué</button></div></div>`;
+    if (new Date().getHours() >= 20 && av.cierre !== hoy) {
+      const gs = store.gastos.filter((g) => g.fecha === hoy && !g.previo);
+      const gan = store.ingresos.filter((x) => x.fecha === hoy).reduce((t, x) => t + (x.monto || 0), 0);
+      const trabaja = store.ingreso.frecuencia === "diario" && (store.ingreso.dias || []).includes(parseIso(hoy).getDay());
+      html += `<div class="banner info"><span><b>Cierre del día.</b> Hoy anotaste ${gs.length ? `${gs.length} ${gs.length === 1 ? "gasto" : "gastos"} (${money(gs.reduce((t, g) => t + g.monto, 0))})` : "ningún gasto"}${store.ingresos.some((x) => x.fecha === hoy) ? ` y ganaste ${money(gan)}` : trabaja ? " y todavía no anotaste lo que ganaste" : ""}. ¿Falta algo? Comida, café, kiosco, peajes…</span>
+        <div class="actions"><button class="btn btn-sm" type="button" data-cierre-anotar>Anotar algo más</button><button class="btn btn-sm" type="button" data-cierre-ok>Ya anoté todo</button></div></div>`;
+    }
+    el.innerHTML = html; el.hidden = !html;
+  }
+  $("#avisos").addEventListener("click", (e) => {
+    const g = e.target.closest("[data-gnc-anotar]");
+    if (g) {
+      const ult = store.gastos.filter((x) => x.cat === "GNC").sort((a, b) => b.fecha.localeCompare(a.fecha))[0];
+      openSheet("gastos", null, { fecha: g.dataset.gncAnotar, desc: "GNC", cat: "GNC", medio: ult ? ult.medio : store.medioDefault, cuotas: 1 });
+      return;
+    }
+    const n = e.target.closest("[data-gnc-no]");
+    if (n) { const av = avisosGet(); av.gncOk = [...(av.gncOk || []), n.dataset.gncNo].slice(-40); avisosSet(av); renderAvisos(); return; }
+    if (e.target.closest("[data-cierre-ok]")) { const av = avisosGet(); av.cierre = today(); avisosSet(av); renderAvisos(); toast("¡Bien! Día cerrado"); return; }
+    if (e.target.closest("[data-cierre-anotar]")) { window.scrollTo({ top: 0, behavior: "smooth" }); $("#quick-text").focus(); }
+  });
 
   /* ---------- Para el día 10 (v37, pedido de Agus) ----------
      El día 10 paga el alquiler y las tarjetas (Mercado Pago, Brubank): suma lo que vence hasta el próximo 10 (los fijos
@@ -955,6 +1098,7 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
       ${quedaHtml(r)}`;
     const det = ingresosDetalle(curMonth);
     renderDia10();
+    renderAvisos();
     const pq = curMonth === mk(today()) ? plataQueda() : null;
     const conteoTxt = curMonth !== mk(today()) ? "" : pq
       ? `<b>Te queda</b> es la plata que deberías tener entre tus cuentas y el efectivo, según lo anotado desde que la contaste el ${fmtD(store.conteo.fecha)}. Tocalo para contarla de nuevo y ver si coincide. `
@@ -1244,12 +1388,10 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
     const t = store.tarjetas.find((x) => key.startsWith(x.id + "|"));
     if (!pagar) {
       const r = store.resumenes[key] || {};
-      const b = store.billeteras.find((x) => x.id === r.pagadoDe);
       save(() => {
-        if (b && b.saldo != null && r.pagadoMonto) Object.assign(b, { saldo: b.saldo + r.pagadoMonto, actualizado: today() });
         const { pagado, pagadoMonto, pagadoDe, ...resto } = r;
         store.resumenes[key] = resto;
-      }, b ? `Resumen sin pagar. Volvió ${money(r.pagadoMonto || 0)} a ${b.nombre}` : "Resumen sin pagar");
+      }, r.pagadoDe ? `Resumen sin pagar. Vuelven ${money(r.pagadoMonto || 0)} a “Te queda”` : "Resumen sin pagar");
       return;
     }
     const form = mountSheet(`
@@ -1267,11 +1409,9 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
       e.preventDefault();
       const n = parseInt0(form.querySelector("#pr-monto").value) || 0;
       const b = store.billeteras.find((x) => x.id === form.querySelector("#pr-bil").value);
-      const desc = b && b.saldo != null;
       if (save(() => {
-        store.resumenes[key] = { ...(store.resumenes[key] || {}), pagado: today(), pagadoMonto: n, pagadoDe: desc ? b.id : null };
-        if (desc) Object.assign(b, { saldo: b.saldo - n, actualizado: today() });
-      }, desc ? `Resumen pagado. Descontado de ${b.nombre}: ${money(n)}` : "Resumen pagado")) closeSheet();
+        store.resumenes[key] = { ...(store.resumenes[key] || {}), pagado: today(), pagadoMonto: n, pagadoDe: b ? b.id : null };
+      }, b ? `Resumen pagado desde ${b.nombre}: se descuenta de “Te queda”` : "Resumen pagado")) closeSheet();
     });
   }
   $("#edit-sueldo").addEventListener("click", () => openIngreso({ ...store.ingreso }));
@@ -1364,18 +1504,22 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
     abiertos.sort((a, b) => a.c.vence.localeCompare(b.c.vence));
     const total = proximos.reduce((s, p) => s + p.c.total, 0);
     const bils = store.billeteras;
-    const disp = bils.reduce((a, b) => a + (b.saldo || 0), 0);
+    // v38: "Plata disponible" es lo mismo que "Te queda" (último conteo + lo anotado después). Sin conteo, la suma de los saldos.
+    const pq = plataQueda();
+    const disp = pq ? pq.esperado : bils.reduce((a, b) => a + (b.saldo || 0), 0);
     const ultimo = proximos.length ? proximos[proximos.length - 1].c.vence : today();
-    const cobros = cobrosEntre(bils.some((b) => b.actualizado === today()) ? addDays(today(), 1) : today(), ultimo);
+    // Lo ganado hoy, si ya está anotado, ya está en "Te queda": se suma lo que cobrás desde mañana
+    const yaHoy = store.ingresos.some((x) => x.fecha === today()) || (store.conteo && store.conteo.fecha === today()) || (!pq && bils.some((b) => b.actualizado === today()));
+    const cobros = cobrosEntre(yaHoy ? addDays(today(), 1) : today(), ultimo);
     let saldo = disp, ci = 0, cobrado = 0, peor = null;
     for (const p of proximos) {
       while (ci < cobros.length && cobros[ci].fecha <= p.c.vence) { saldo += cobros[ci].monto; cobrado += cobros[ci].monto; ci++; }
       saldo -= p.c.total; p.despues = saldo;
       if (saldo < 0 && !peor) peor = p;
     }
-    const hayBil = bils.some((b) => b.saldo != null);
+    const hayBil = !!pq || bils.some((b) => b.saldo != null);
     let verdict = "";
-    if (!hayBil) verdict = `<div class="small muted">Cargá cuánto tenés en cada billetera para saber si te alcanza.</div>`;
+    if (!hayBil) verdict = `<div class="small muted">Contá tu plata para saber si te alcanza.</div>`;
     else if (!proximos.length) verdict = `<div class="small muted">No tenés resúmenes cerrados para pagar ahora.</div>`;
     else if (peor) verdict = `<div class="verdict bad">Para el ${fmtD(peor.c.vence)} (${esc(peor.t.nombre)}) te faltarían ${money(-peor.despues)}, aun contando lo que cobrás hasta ese día.</div>`;
     else verdict = `<div class="verdict ok">Te alcanza. Contando lo que cobrás hasta el ${fmtD(ultimo)} (${money(cobrado)}), después de pagar todo te quedan ${money(saldo)}.</div>`;
@@ -1383,21 +1527,16 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
     $("#naranja").innerHTML = `
       <div class="card plata">
         <div><div class="tiny muted" style="letter-spacing:.1em;text-transform:uppercase">Plata disponible</div>
-          <div class="big">${money(disp)}</div></div>
+          <div class="big">${hayBil ? money(disp) : "—"}</div>
+          <div class="tiny muted">${pq ? `Es lo mismo que “Te queda”: lo que contaste el ${fmtD(store.conteo.fecha)} (${money(store.conteo.total)}), más lo que ganaste, menos lo que gastaste en efectivo o débito y los resúmenes que pagaste.` : "Contá cuánto tenés en cada cuenta: desde ahí la app lleva la cuenta sola."}</div></div>
         <div class="rows">${bils.map((b) => {
           const rinde = b.saldo != null && b.tna ? b.saldo * b.tna / 100 / 365 : null;
-          const fid = "bil-" + b.id;
           return `<div class="row no-check">
-            <span><span class="name">${esc(b.nombre)}</span><br><span class="meta">${b.actualizado ? `Actualizado el ${fmtD(b.actualizado)}` : "Sin cargar"}${b.tna ? ` · TNA ${fmtN(b.tna, 2)}%` : ""}${rinde != null ? ` · rinde ~${money(rinde * 30)} por mes` : ""}</span></span>
+            <span><span class="name">${esc(b.nombre)}</span><br><span class="meta">${b.actualizado ? `Cuando contaste, el ${fmtD(b.actualizado)}` : "Sin contar"}${b.tna ? ` · TNA ${fmtN(b.tna, 2)}%` : ""}${rinde != null ? ` · rinde ~${money(rinde * 30)} por mes` : ""}</span></span>
             <span class="amt">${b.saldo != null ? money(b.saldo) : "—"}</span>
-            ${openForms.has(fid) ? `<form class="inline-form wide" data-bil="${esc(b.id)}">
-              <label for="${fid}-saldo" class="small">Saldo</label><input id="${fid}-saldo" type="text" inputmode="numeric" data-num value="${b.saldo != null ? fmtN(b.saldo) : ""}">
-              <label for="${fid}-tna" class="small">TNA %</label><input id="${fid}-tna" type="text" inputmode="decimal" style="width:80px" value="${b.tna != null ? String(b.tna).replace(".", ",") : ""}">
-              <button class="btn btn-primary btn-sm" type="submit">Guardar</button>
-              <button class="btn btn-sm" type="button" data-close-form="${fid}">Cancelar</button></form>`
-            : `<div class="wide"><button class="linkbtn" type="button" data-open-form="${fid}">Actualizar</button></div>`}
           </div>`;
         }).join("")}</div>
+        <div class="actions"><button class="btn btn-primary btn-sm" type="button" data-contar>Contar mi plata</button><button class="btn btn-sm" type="button" data-cuentas>Editar cuentas</button></div>
         <div class="small muted">Próximos vencimientos</div>
         <div class="rows">
           ${proximos.length ? proximos.map((p) => { const { t, c } = p; return `<div class="row no-check"><span><span class="name">${esc(t.nombre)}</span><br><span class="meta">Vence ${fmtD(c.vence)}${c.est ? " (estimado)" : ""} · resumen cerrado${hayBil ? ` · después te quedan ${money(p.despues)}` : ""}</span></span><span class="amt">${money(c.total)}</span></div>`; }).join("")
@@ -1459,7 +1598,7 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
   function findResumen(key) { for (const card of buildCards()) { const c = card.list.find((x) => x.key === key); if (c) return c; } return null; }
   document.addEventListener("click", (e) => {
     const o = e.target.closest("[data-open-form]");
-    if (o) { openForms.add(o.dataset.openForm); renderTarjetas(); const i = document.getElementById(o.dataset.openForm.startsWith("bil-") ? o.dataset.openForm + "-saldo" : o.dataset.openForm); if (i) i.focus(); return; }
+    if (o) { openForms.add(o.dataset.openForm); renderTarjetas(); const i = document.getElementById(o.dataset.openForm); if (i) i.focus(); return; }
     const c = e.target.closest("[data-close-form]");
     if (c) { openForms.delete(c.dataset.closeForm); renderTarjetas(); return; }
     const rc = e.target.closest("[data-real-clear]");
@@ -1470,14 +1609,6 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
   $("#p-tarjetas").addEventListener("submit", (e) => {
     e.preventDefault();
     const f = e.target;
-    if (f.dataset.bil) {
-      const b = store.billeteras.find((x) => x.id === f.dataset.bil); if (!b) return;
-      const fid = "bil-" + b.id;
-      const sal = parseInt0(document.getElementById(fid + "-saldo").value); const tna = parseDec(document.getElementById(fid + "-tna").value);
-      openForms.delete(fid);
-      save(() => { Object.assign(b, { saldo: sal, tna, actualizado: today() }); }, `Saldo de ${b.nombre} guardado`);
-      return;
-    }
     if (f.dataset.real) {
       const k = f.dataset.real; const n = parseInt0(f.querySelector("input").value);
       if (n == null) { toast("Escribí el monto que dice el resumen."); return; }
@@ -1488,12 +1619,10 @@ body.con-hoja .toast { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
     if (f.dataset.paycard) {
       const k = f.dataset.paycard; const n = parseInt0(f.querySelector("input[data-num]").value) || 0;
       const b = store.billeteras.find((x) => x.id === f.querySelector("select").value);
-      const desc = b && b.saldo != null;
       openForms.delete("pay-" + k);
       save(() => {
-        store.resumenes[k] = { ...(store.resumenes[k] || {}), pagado: today(), pagadoMonto: n, pagadoDe: desc ? b.id : null };
-        if (desc) Object.assign(b, { saldo: b.saldo - n, actualizado: today() });
-      }, desc ? `Resumen pagado. Descontado de ${b.nombre}: ${money(n)}` : "Resumen pagado");
+        store.resumenes[k] = { ...(store.resumenes[k] || {}), pagado: today(), pagadoMonto: n, pagadoDe: b ? b.id : null };
+      }, b ? `Resumen pagado desde ${b.nombre}: se descuenta de “Te queda”` : "Resumen pagado");
     }
   });
   function openFechas(tid) {
